@@ -72,6 +72,30 @@ public class ManifestDataStoreTests
     }
 
     [Test]
+    public void ServesFilesDeclaredByPathEvenIfNotNamedByHash()
+    {
+        byte[] data = "level-bytes"u8.ToArray();
+        string hash = Sha1(data);
+        File.WriteAllBytes(Path.Combine(this._dir, "levels", "sticker_giveaway.bin"), data);
+        File.WriteAllText(Path.Combine(this._dir, "outside.bin"), "x");
+        string outside = Sha1("x"u8.ToArray());
+        this.WriteManifest("{\"stickers\":[],\"levels\":[" +
+                           $"{{\"file\":\"levels/sticker_giveaway.bin\",\"bin_sha1\":\"{hash}\",\"plan_sha1\":null}}," +
+                           $"{{\"file\":\"../{Path.GetFileName(this._dir)}/../outside.bin\",\"bin_sha1\":\"{outside}\"}}" +
+                           $"],\"giveaway_level\":\"{hash}\"}}");
+
+        using ManifestDataStore store = Create(new InMemoryDataStore());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(store.ExistsInStore(hash), Is.True);
+            Assert.That(store.GetDataFromStore(hash), Is.EqualTo(data));
+            Assert.That(store.GiveawayLevel, Is.EqualTo(hash));
+            Assert.That(store.ExistsInStore(outside), Is.False);
+        });
+    }
+
+    [Test]
     public void DoesNotServeFilesWhoseHashIsNotTheirName()
     {
         string wrong = Sha1("something else"u8.ToArray());

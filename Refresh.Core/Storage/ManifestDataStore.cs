@@ -166,6 +166,7 @@ public sealed class ManifestDataStore : IDataStore, IDisposable
         }
 
         HashSet<string> listed = new(StringComparer.Ordinal);
+        Dictionary<string, string> declaredFiles = new(StringComparer.Ordinal);
         string? giveaway;
         string? generatedAt = null;
         try
@@ -177,6 +178,7 @@ public sealed class ManifestDataStore : IDataStore, IDisposable
             });
 
             CollectHashes(document.RootElement, listed);
+            this.CollectDeclaredFiles(document.RootElement, declaredFiles);
             giveaway = ReadGiveaway(document.RootElement);
             if (giveaway != null)
                 listed.Add(giveaway);
@@ -193,6 +195,9 @@ public sealed class ManifestDataStore : IDataStore, IDisposable
         }
 
         Dictionary<string, string> candidates = this.FindCandidateFiles(listed);
+        // Items whose file isn't named by its hash (e.g. levels/sticker_giveaway.bin) declare it in "file".
+        foreach ((string hash, string path) in declaredFiles)
+            candidates.TryAdd(hash, path);
         Dictionary<string, ManifestResource> served = new(StringComparer.Ordinal);
         foreach (string hash in listed)
         {
@@ -256,6 +261,53 @@ public sealed class ManifestDataStore : IDataStore, IDisposable
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// For manifest items with a "file" path (relative to the manifest's folder) and exactly one hash,
+    /// maps that hash to the file. Paths that leave the manifest's folder are ignored.
+    /// </summary>
+    private void CollectDeclaredFiles(JsonElement element, Dictionary<string, string> into)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                if (element.TryGetProperty("file", out JsonElement file) && file.ValueKind == JsonValueKind.String)
+                {
+                    HashSet<string> hashes = new(StringComparer.Ordinal);
+                    foreach (JsonProperty property in element.EnumerateObject())
+                        if (property.Value.ValueKind == JsonValueKind.String && IsHashProperty(property.Name))
+                        {
+                            string? value = NormalizeHash(property.Value.GetString());
+                            if (value != null)
+                                hashes.Add(value);
+                        }
+
+                    string? full = this.ResolveUnderRoot(file.GetString());
+                    if (hashes.Count == 1 && full != null)
+                        into.TryAdd(hashes.First(), full);
+                }
+
+                foreach (JsonProperty property in element.EnumerateObject())
+                    if (property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                        this.CollectDeclaredFiles(property.Value, into);
+                break;
+            case JsonValueKind.Array:
+                foreach (JsonElement item in element.EnumerateArray())
+                    this.CollectDeclaredFiles(item, into);
+                break;
+        }
+    }
+
+    private string? ResolveUnderRoot(string? relative)
+    {
+        if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative))
+            return null;
+
+        string root = Path.GetFullPath(this._root);
+        string full = Path.GetFullPath(Path.Combine(root, relative));
+        string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(full) ? full : null;
     }
 
     private static void CollectHashes(JsonElement element, HashSet<string> into)
