@@ -14,6 +14,7 @@ public class ConfigStore
     public RichPresenceConfig RichPresence { get; }
 
     public DryArchiveConfig DryArchive { get; }
+    public ReimaginedConfig Reimagined { get; }
 
     private static readonly Lock ConfigLock = new();
     public ConfigStore(Logger logger)
@@ -28,6 +29,7 @@ public class ConfigStore
             this.RichPresence = Config.LoadFromJsonFile<RichPresenceConfig>("rpc.json", logger);
         
             this.DryArchive = Config.LoadFromJsonFile<DryArchiveConfig>("dry.json", logger);
+            this.Reimagined = Config.LoadFromJsonFile<ReimaginedConfig>("reimagined.json", logger);
         }
     }
 
@@ -41,6 +43,8 @@ public class ConfigStore
         this.RichPresence = new RichPresenceConfig();
 
         this.DryArchive = new DryArchiveConfig();
+        // Tests and tools that build a ConfigStore in code don't read a real manifest.
+        this.Reimagined = new ReimaginedConfig { ManifestEnabled = false };
     }
 
     public void AddToBunkum(BunkumServer server)
@@ -51,5 +55,6 @@ public class ConfigStore
         server.AddConfig(this.Integration);
         server.AddConfig(this.RichPresence);
         server.AddConfig(this.DryArchive);
+        server.AddConfig(this.Reimagined);
     }
 }

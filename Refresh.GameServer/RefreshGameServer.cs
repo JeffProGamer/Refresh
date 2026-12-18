@@ -44,6 +44,12 @@ public class RefreshGameServer : RefreshServer
     protected readonly IDataStore _dataStore;
     protected readonly ConfigStore _configStore;
 
+    /// <summary>
+    /// LBP3 Reimagined: the manifest store, when enabled. Its <see cref="ManifestDataStore.GiveawayLevel"/> and
+    /// <see cref="ManifestDataStore.Reloaded"/> are the hook for featuring the giveaway level.
+    /// </summary>
+    public ManifestDataStore? ManifestStore { get; }
+
     public RefreshGameServer(
         BunkumHttpListener? listener = null,
         Func<GameDatabaseProvider>? databaseProvider = null,
@@ -66,6 +72,16 @@ public class RefreshGameServer : RefreshServer
             Environment.Exit(1);
         }
         
+        // LBP3 Reimagined: the dry archive is the local one only unless mirrors are allowed in reimagined.json.
+        if (this._configStore.DryArchive.Enabled && this._configStore.DryArchive.RemoteUrls.Count > 0 &&
+            !this._configStore.Reimagined.AllowDryArchiveMirrors)
+        {
+            this.Logger.LogWarning(RefreshContext.ReimaginedManifest,
+                "dry.json lists {0} mirror(s), but AllowDryArchiveMirrors is off in reimagined.json; only the local archive is used.",
+                this._configStore.DryArchive.RemoteUrls.Count);
+            this._configStore.DryArchive.RemoteUrls = [];
+        }
+
         if (this._configStore.DryArchive.Enabled)
             dataStores.Add(new DownloadingDataStore(dataStore, new DryDataStore(this._configStore.DryArchive)));
 
@@ -86,6 +102,13 @@ public class RefreshGameServer : RefreshServer
             this._dataStore = new AggregateDataStore(dataStore, dataStores.ToArray());
         else
             this._dataStore = dataStore;
+
+        // LBP3 Reimagined: resources listed in the FOR PS4 manifest are served first, read-only.
+        if (this._configStore.Reimagined.ManifestEnabled)
+        {
+            this.ManifestStore = new ManifestDataStore(this._configStore.Reimagined, this._dataStore, this.Logger);
+            this._dataStore = this.ManifestStore;
+        }
 
         this.SetupInitializer(() =>
         {
@@ -339,6 +362,7 @@ public class RefreshGameServer : RefreshServer
 
     public override void Dispose()
     {
+        this.ManifestStore?.Dispose();
         this._databaseProvider.Dispose();
         base.Dispose();
     }
