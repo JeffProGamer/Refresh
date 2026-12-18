@@ -6,7 +6,7 @@ public class DatabaseList<TObject> where TObject : class
     /// LBPPC: how far past the requested page a database list counts. Counting all of the archive's millions of
     /// levels took seconds on every list; this is plenty for paging.
     /// </summary>
-    public const int CountBeyondPage = 10_000;
+    public const int CountBeyondPage = 1_000;
 
     // ReSharper disable once ParameterTypeCanBeEnumerable.Local
     public DatabaseList(IQueryable<TObject> items, int skip, int count)

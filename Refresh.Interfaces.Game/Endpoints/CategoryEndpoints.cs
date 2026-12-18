@@ -23,6 +23,11 @@ namespace Refresh.Interfaces.Game.Endpoints;
 
 public class CategoryEndpoints : EndpointGroup
 {
+    // LBP3 Reimagined: the category screen fetches a preview and a count for each of ~15 lists; over the archive's
+    // 10 million levels that took seconds each, on every visit to the menu. Each player's answer is kept 3 minutes.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset At, SerializedCategoryList List)>
+        CategoryCache = new();
+
     [GameEndpoint("searches", ContentType.Xml)]
     [GameEndpoint("genres", ContentType.Xml)]
     [MinimumRole(GameUserRole.Restricted)]
@@ -30,6 +35,17 @@ public class CategoryEndpoints : EndpointGroup
     public SerializedCategoryList GetModernCategories(RequestContext context, CategoryService categoryService, DataContext dataContext, GameServerConfig config)
     {
         (int skip, int count) = context.GetPageData();
+        string key = $"{dataContext.User?.UserId}|{dataContext.Game}|{skip}|{count}";
+        if (CategoryCache.TryGetValue(key, out var cached) && DateTimeOffset.UtcNow - cached.At < TimeSpan.FromMinutes(3))
+            return cached.List;
+        SerializedCategoryList list = this.BuildModernCategories(context, categoryService, dataContext, config, skip, count);
+        CategoryCache[key] = (DateTimeOffset.UtcNow, list);
+        return list;
+    }
+
+    private SerializedCategoryList BuildModernCategories(RequestContext context, CategoryService categoryService,
+        DataContext dataContext, GameServerConfig config, int skip, int count)
+    {
 
         IEnumerable<SerializedCategory> levelCategories = categoryService.LevelCategories
             .Where(c => !c.Hidden)
@@ -40,7 +56,8 @@ public class CategoryEndpoints : EndpointGroup
             .Select(c => SerializedCategory.FromCategory(c, context, dataContext, 0, 1)) : [];
 
         IEnumerable<SerializedCategory> allCategories = [];
-        allCategories = allCategories.Concat(levelCategories).Concat(userCategories);
+        // LBP3 Reimagined: built now (the answer is kept, see above), not when it is written out
+        allCategories = allCategories.Concat(levelCategories).Concat(userCategories).ToList();
         
         DatabaseList<SerializedCategory> paginatedCategories = new(allCategories, skip, count);
 
