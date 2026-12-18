@@ -142,6 +142,44 @@ public class AuthenticationEndpoints : EndpointGroup
             return null;
         }
 
+        // LBPPC: a game login's ticket is made by the game itself and proves nothing about who sent
+        // it. The player's shadNet sign-in (with their password) does: a login is accepted only
+        // while the account is signed in to shadNet from the same address. Fails closed: without
+        // LBPPC_SHADNET_CHECK_URL (or when shadNet can't be asked) no game login is accepted;
+        // LBPPC_SHADNET_CHECK_URL=off turns the check off (a private test server).
+        //
+        // LBPPC 0.1.3 and later put a single-use code from the player's own shadNet session in the ticket's serial
+        // ("lbppc-code:" and the code), which shadNet confirms belongs to this account: that is the proof, and a
+        // code that doesn't check out is refused (no falling back). Earlier versions send no code: they get the
+        // address check above until LBPPC_REQUIRE_LOGIN_CODE=1 refuses them (once players have updated).
+        string shadnetCheck = Environment.GetEnvironmentVariable("LBPPC_SHADNET_CHECK_URL") ?? "";
+        if (shadnetCheck != "off")
+        {
+            const string codePrefix = "lbppc-code:";
+            string serial = (ticket.SerialId ?? "").TrimEnd('\0');
+            if (serial.StartsWith(codePrefix))
+            {
+                if (!ShadNetCodeValid(context, serial[codePrefix.Length..], ticket.Username))
+                {
+                    context.Logger.LogWarning(BunkumCategory.Authentication,
+                        $"Rejecting {user}'s login from {ipAddress}: its shadNet sign-in code isn't valid for this account");
+                    return null;
+                }
+            }
+            else if (Environment.GetEnvironmentVariable("LBPPC_REQUIRE_LOGIN_CODE") == "1")
+            {
+                context.Logger.LogWarning(BunkumCategory.Authentication,
+                    $"Rejecting {user}'s login from {ipAddress}: no shadNet sign-in code (LBPPC before 0.1.3, or not signed in to shadNet)");
+                return null;
+            }
+            else if (!ShadNetSessionMatches(context, shadnetCheck, ticket.Username, ipAddress))
+            {
+                context.Logger.LogWarning(BunkumCategory.Authentication,
+                    $"Rejecting {user}'s login from {ipAddress}: the account isn't signed in to shadNet from there");
+                return null;
+            }
+        }
+
         bool ticketVerified = false;
         if (config.UseTicketVerification)
         {
@@ -242,6 +280,69 @@ public class AuthenticationEndpoints : EndpointGroup
             ServerBrand = $"{config.InstanceName} (Refresh {VersionInformation.Version})",
             TitleStorageUrl = config.GameConfigStorageUrl,
         };
+    }
+
+    // LBPPC: shadNet's admin API on this machine (GET /admin/v1/sessions/check), with its AdminApiKey
+    // from LBPPC_SHADNET_KEY.
+    private static readonly HttpClient ShadNetClient = new() { Timeout = TimeSpan.FromSeconds(5) };
+
+    private static bool ShadNetSessionMatches(RequestContext context, string url, string username, string ipAddress)
+    {
+        if (string.IsNullOrEmpty(url))
+        {
+            context.Logger.LogWarning(BunkumCategory.Authentication, "LBPPC_SHADNET_CHECK_URL isn't set: no game login is accepted");
+            return false;
+        }
+        try
+        {
+            using HttpRequestMessage request = new(HttpMethod.Get,
+                $"{url}?npid={Uri.EscapeDataString(username)}&ip={Uri.EscapeDataString(ipAddress)}");
+            request.Headers.Add("X-Admin-Api-Key", Environment.GetEnvironmentVariable("LBPPC_SHADNET_KEY") ?? "");
+            using HttpResponseMessage response = ShadNetClient.Send(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                context.Logger.LogWarning(BunkumCategory.Authentication, $"shadNet's session check answered {(int)response.StatusCode}");
+                return false;
+            }
+            using Stream stream = response.Content.ReadAsStream();
+            using System.Text.Json.JsonDocument json = System.Text.Json.JsonDocument.Parse(stream);
+            System.Text.Json.JsonElement root = json.RootElement;
+            return root.TryGetProperty("signedIn", out System.Text.Json.JsonElement signedIn) && signedIn.GetBoolean() &&
+                   root.TryGetProperty("sameIp", out System.Text.Json.JsonElement sameIp) && sameIp.GetBoolean();
+        }
+        catch (Exception e)
+        {
+            context.Logger.LogWarning(BunkumCategory.Authentication, $"shadNet's session check failed: {e.Message}");
+            return false;
+        }
+    }
+
+    // LBPPC: shadNet redeems the code (GET /admin/v1/authcodes/redeem, single use) and says whether its session was
+    // this account's, asked for this game server's login.
+    private static bool ShadNetCodeValid(RequestContext context, string code, string username)
+    {
+        string url = Environment.GetEnvironmentVariable("LBPPC_SHADNET_CODES_URL")
+                     ?? "http://127.0.0.1:31350/admin/v1/authcodes/redeem";
+        try
+        {
+            using HttpRequestMessage request = new(HttpMethod.Get,
+                $"{url}?code={Uri.EscapeDataString(code)}&npid={Uri.EscapeDataString(username)}");
+            request.Headers.Add("X-Admin-Api-Key", Environment.GetEnvironmentVariable("LBPPC_SHADNET_KEY") ?? "");
+            using HttpResponseMessage response = ShadNetClient.Send(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                context.Logger.LogWarning(BunkumCategory.Authentication, $"shadNet's code check answered {(int)response.StatusCode}");
+                return false;
+            }
+            using Stream stream = response.Content.ReadAsStream();
+            using System.Text.Json.JsonDocument json = System.Text.Json.JsonDocument.Parse(stream);
+            return json.RootElement.TryGetProperty("valid", out System.Text.Json.JsonElement valid) && valid.GetBoolean();
+        }
+        catch (Exception e)
+        {
+            context.Logger.LogWarning(BunkumCategory.Authentication, $"shadNet's code check failed: {e.Message}");
+            return false;
+        }
     }
 
     private static bool VerifyTicket(RequestContext context, MemoryStream body, Ticket ticket, TokenPlatform platform, IDateTimeProvider timeProvider)
