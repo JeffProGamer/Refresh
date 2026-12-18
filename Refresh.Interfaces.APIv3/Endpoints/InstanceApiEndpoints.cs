@@ -17,6 +17,10 @@ namespace Refresh.Interfaces.APIv3.Endpoints;
 
 public class InstanceApiEndpoints : EndpointGroup
 {
+    private static readonly Lock TotalsLock = new();
+    private static (int levels, int modded, int users) _totals;
+    private static DateTimeOffset _totalsAt = DateTimeOffset.MinValue;
+
     [ApiV3Endpoint("statistics"), Authentication(false)]
     [DocSummary("Retrieves various statistics about the Refresh instance.")]
     [RateLimitSettings(300, 12, 240, "instance-stats-api")]
@@ -26,12 +30,25 @@ public class InstanceApiEndpoints : EndpointGroup
         ApiRequestStatisticsResponse requestStatistics = ApiRequestStatisticsResponse.FromOld(database.GetRequestStatistics(), dataContext)!;
 
         RoomStatistics statistics = match.RoomAccessor.GetStatistics();
-        
+
+        // LBP3 Reimagined: counting the archive's 10 million levels and 2 million creators takes seconds, so the three
+        // big totals are kept for five minutes; rooms and players stay live.
+        (int levels, int modded, int users) totals;
+        lock (TotalsLock)
+        {
+            if (DateTimeOffset.UtcNow - _totalsAt > TimeSpan.FromMinutes(5))
+            {
+                _totals = (database.GetTotalLevelCount(), database.GetModdedLevelCount(), database.GetTotalUserCount());
+                _totalsAt = DateTimeOffset.UtcNow;
+            }
+            totals = _totals;
+        }
+
         return new ApiStatisticsResponse
         {
-            TotalLevels = database.GetTotalLevelCount(),
-            ModdedLevels = database.GetModdedLevelCount(),
-            TotalUsers = database.GetTotalUserCount(),
+            TotalLevels = totals.levels,
+            ModdedLevels = totals.modded,
+            TotalUsers = totals.users,
             ActiveUsers = database.GetActiveUserCount(),
             TotalPhotos = database.GetTotalPhotoCount(),
             TotalEvents = database.GetTotalEventCount(),

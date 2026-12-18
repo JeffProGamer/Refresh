@@ -19,6 +19,21 @@ public class DatabaseList<TObject> where TObject : class
             this.NextPageIndex = 0;
     }
     
+    /// <summary>
+    /// LBP3 Reimagined: the page from <paramref name="ordered"/>, the count from <paramref name="unordered"/> (the same
+    /// matches, unsorted). A count over a sorted query makes the database walk the sort order to find matches,
+    /// which over the archive's 10 million levels took 15 seconds for a word search; unsorted it uses the search index.
+    /// </summary>
+    public DatabaseList(IQueryable<TObject> ordered, IQueryable<TObject> unordered, int skip, int count)
+    {
+        this.Items = ordered.AsEnumerableIfRealm().Skip(skip).Take(count);
+        this.TotalItems = unordered.Take(skip + count + CountBeyondPage).Count();
+        this.NextPageIndex = skip + count + 1;
+
+        if (this.NextPageIndex > this.TotalItems)
+            this.NextPageIndex = 0;
+    }
+
     public DatabaseList(IEnumerable<TObject> items, int skip, int count)
     {
         this.Items = items.AsEnumerableIfRealm().Skip(skip).Take(count);

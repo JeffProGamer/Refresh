@@ -507,8 +507,9 @@ public partial class GameDatabaseContext // Levels
             (isId && l.LevelId == id) ||
             (publisherId != null && l.PublisherUserId == publisherId));
 
+        // LBP3 Reimagined: counted unsorted (see DatabaseList)
         return new DatabaseList<GameLevel>(matches.OrderByDescending(l => l.CoolRating).ThenByDescending(l => l.LevelId),
-            skip, count);
+            matches, skip, count);
     }
 
     [Pure]
