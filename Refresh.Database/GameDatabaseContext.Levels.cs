@@ -344,7 +344,10 @@ public partial class GameDatabaseContext // Levels
             .OrderByDescending(l => l.LevelId)
             // LBPPC: not the millions of archived levels (re-uploads with no publisher here), which the
             // Cool Levels job would otherwise score one by one every 10 minutes.
-            .Where(l => l.StoryId == 0 && !(l.IsReUpload && l.PublisherUserId == null)), skip, count);
+            // LBP3 Reimagined: archived levels belong to their creators' accounts here, so they are told apart by
+            // OriginalPublisher (set only on archived levels); their CoolRating is set once, from the archive.
+            .Where(l => l.StoryId == 0 && !(l.IsReUpload && l.PublisherUserId == null) && l.OriginalPublisher == null),
+            skip, count);
 
     [Pure]
     public IQueryable<GameLevel> GetAllUserLevels()
