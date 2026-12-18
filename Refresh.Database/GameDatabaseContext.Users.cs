@@ -303,7 +303,13 @@ public partial class GameDatabaseContext // Users
     }
 
     [Pure]
-    public int GetTotalUserCount() => this.GameUsers.Count();
+    // LBPPC: real accounts only, not the placeholder users ("!name") that stand in for the creators of
+    // re-uploaded levels (thousands, with the archive) or the deleted user.
+    public int GetTotalUserCount()
+    {
+        string prefix = SystemUsers.SystemPrefix.ToString(); // a string: StartsWith(char) has no SQL translation
+        return this.GameUsers.Count(u => !u.Username.StartsWith(prefix));
+    }
     
     [Pure]
     public int GetActiveUserCount()

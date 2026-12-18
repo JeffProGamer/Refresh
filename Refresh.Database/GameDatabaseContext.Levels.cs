@@ -341,7 +341,9 @@ public partial class GameDatabaseContext // Levels
     public DatabaseList<GameLevel> GetUserLevelsChunk(int skip, int count)
         => new(this.GameLevelsIncluded
             .OrderByDescending(l => l.LevelId)
-            .Where(l => l.StoryId == 0), skip, count);
+            // LBPPC: not the millions of archived levels (re-uploads with no publisher here), which the
+            // Cool Levels job would otherwise score one by one every 10 minutes.
+            .Where(l => l.StoryId == 0 && !(l.IsReUpload && l.PublisherUserId == null)), skip, count);
 
     [Pure]
     public IQueryable<GameLevel> GetAllUserLevels()
@@ -385,13 +387,16 @@ public partial class GameDatabaseContext // Levels
 
         return new DatabaseList<GameLevel>(list, skip, count);
 #else
-        Random random = new(levelFilterSettings.Seed ?? 0);
-        
-        return new DatabaseList<GameLevel>(this.GetLevelsByGameVersion(levelFilterSettings.GameVersion)
-            .FilterByLevelFilterSettings(user, levelFilterSettings)
-            .AsEnumerable()
-            .OrderBy(_ => random.Next())
-            , skip, count);
+        // LBPPC: shuffling every level in memory doesnt scale to the archives millions. The seed picks a place
+        // among the level IDs instead and the list goes on in ID order from there: neighbouring IDs are unrelated
+        // levels, and the same seed pages the same way.
+        int maxId = this.GameLevels.Max(l => (int?)l.LevelId) ?? 0;
+        int start = maxId <= 0 ? 0 : (int)((uint)((levelFilterSettings.Seed ?? 0) * 2654435761u) % (uint)maxId);
+        IQueryable<GameLevel> fromStart = this.GetLevelsByGameVersion(levelFilterSettings.GameVersion)
+            .FilterByLevelFilterSettings(user, levelFilterSettings);
+        if (fromStart.Any(l => l.LevelId >= start))
+            fromStart = fromStart.Where(l => l.LevelId >= start);
+        return new DatabaseList<GameLevel>(fromStart.OrderBy(l => l.LevelId), skip, count);
 #endif
     }
 

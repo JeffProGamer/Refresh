@@ -2,11 +2,17 @@ namespace Refresh.Database;
 
 public class DatabaseList<TObject> where TObject : class
 {
+    /// <summary>
+    /// LBPPC: how far past the requested page a database list counts. Counting all of the archive's millions of
+    /// levels took seconds on every list; this is plenty for paging.
+    /// </summary>
+    public const int CountBeyondPage = 10_000;
+
     // ReSharper disable once ParameterTypeCanBeEnumerable.Local
     public DatabaseList(IQueryable<TObject> items, int skip, int count)
     {
         this.Items = items.AsEnumerableIfRealm().Skip(skip).Take(count);
-        this.TotalItems = items.Count();
+        this.TotalItems = items.Take(skip + count + CountBeyondPage).Count();
         this.NextPageIndex = skip + count + 1;
 
         if (this.NextPageIndex > this.TotalItems)

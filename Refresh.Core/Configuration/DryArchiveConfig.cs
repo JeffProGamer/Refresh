@@ -15,6 +15,11 @@ public class DryArchiveConfig : Config
     public bool Enabled { get; set; }
     public string Location { get; set; } = "/var/dry/";
     public bool UseFolderNames { get; set; } = true;
+    /// <summary>
+    /// LBPPC: where to fetch files missing from Location, tried in order; {hash}, {h0} (its first character),
+    /// {h01} and {h23} (its first and second pair) are filled in. Fetched files are kept in Location.
+    /// </summary>
+    public List<string> RemoteUrls { get; set; } = [];
     
 #if DEBUG
     // ReSharper disable once InconsistentNaming
