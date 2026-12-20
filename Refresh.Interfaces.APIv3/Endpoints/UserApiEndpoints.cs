@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using AttribDoc.Attributes;
 using Bunkum.Core;
 using Bunkum.Core.Endpoints;
@@ -5,8 +6,11 @@ using Bunkum.Core.RateLimit;
 using Bunkum.Core.Storage;
 using Bunkum.Protocols.Http;
 using Refresh.Common.Constants;
+using Refresh.Common.Helpers;
 using Refresh.Core.Authentication.Permission;
 using Refresh.Core.Configuration;
+using Refresh.Core.Importing;
+using Refresh.Database.Models.Assets;
 using Refresh.Core.RateLimits.Relations;
 using Refresh.Core.RateLimits.Users;
 using Refresh.Core.Services;
@@ -124,6 +128,71 @@ public class UserApiEndpoints : EndpointGroup
             body.Description = body.Description[..UgcLimits.DescriptionLimit];
 
         database.UpdateUserData(user, body);
+        return ApiExtendedGameUserResponse.FromOld(user, dataContext);
+    }
+
+    [ApiV3Endpoint("users/me/avatar", HttpMethods.Post), MinimumRole(GameUserRole.User)]
+    [DocSummary("Uploads a PNG or JPEG image and sets it as your profile picture in one step. " +
+                "The server hashes and validates the bytes itself, so no client-supplied hash is trusted.")]
+    [DocError(typeof(ApiAuthenticationError), "You are not authenticated")]
+    [DocError(typeof(ApiValidationError), ApiValidationError.CannotReadAssetErrorWhen)]
+    [DocError(typeof(ApiValidationError), ApiValidationError.BodyMustBeImageErrorWhen)]
+    [DocError(typeof(ApiModerationError), "The image was flagged as potentially unsafe")]
+    [RateLimitSettings(420, 10, 300, "avatar-upload-api")]
+    public ApiResponse<ApiExtendedGameUserResponse> SetMyAvatar(RequestContext context, GameDatabaseContext database,
+        GameUser user, byte[] body, IDataStore dataStore, AssetImporter importer, GameServerConfig config,
+        DataContext dataContext, AipiService? aipi)
+    {
+        if (user.IsWriteBlocked(config))
+            return ApiAuthenticationError.ReadOnlyError;
+
+        if (body.Length == 0)
+            return ApiValidationError.CannotReadAssetError;
+
+        if (body.Length > 1_048_576 * 2)
+            return new ApiValidationError($"The image must be under 2MB. Your file was {body.Length:N0} bytes.");
+
+        // Hash the bytes ourselves — never trust a client-supplied hash.
+        string hash = HexHelper.BytesToHexString(SHA1.HashData(body));
+
+        GameAsset? gameAsset;
+        if (dataStore.ExistsInStore(hash))
+        {
+            // Already stored (identical bytes previously uploaded); reuse it after confirming it is an image.
+            gameAsset = dataContext.Cache.GetAssetInfo(hash, database);
+            if (gameAsset == null)
+                return ApiInternalError.HashNotFoundInDatabaseError;
+
+            if (gameAsset.AssetType is not GameAssetType.Jpeg and not GameAssetType.Png)
+                return ApiValidationError.BodyMustBeImageError;
+        }
+        else
+        {
+            if (body.Length + user.FilesizeQuotaUsage > config.UserFilesizeQuota)
+                return new ApiValidationError("You have exceeded your filesize quota.");
+
+            gameAsset = importer.ReadAndVerifyAsset(hash, body, TokenPlatform.Website, database);
+            if (gameAsset == null)
+                return ApiValidationError.CannotReadAssetError;
+
+            if (gameAsset.AssetType is not GameAssetType.Jpeg and not GameAssetType.Png)
+                return ApiValidationError.BodyMustBeImageError;
+
+            if (!dataStore.WriteToStore(hash, body))
+                return ApiInternalError.CouldNotWriteAssetError;
+
+            gameAsset.OriginalUploader = user;
+
+            // Server-side moderation scan, behind the client-side SFW check (defense in depth).
+            if (aipi != null && aipi.ScanAndHandleAsset(dataContext, gameAsset))
+                return ApiModerationError.Instance;
+
+            database.AddAssetToDatabase(gameAsset);
+            dataContext.Cache.CacheAsset(gameAsset.AssetHash, gameAsset);
+            database.IncrementUserFilesizeQuota(user, body.Length);
+        }
+
+        database.UpdateUserData(user, new ApiUpdateUserRequest { IconHash = hash });
         return ApiExtendedGameUserResponse.FromOld(user, dataContext);
     }
 }
